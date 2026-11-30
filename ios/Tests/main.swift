@@ -65,5 +65,14 @@ let late = Scorer.score(pickup: A["Kovan"]!, drop: A["Bukit Permei"]!, pickupKm:
                         onBoardDrops: [], target: 14, goal: A["Paya Lebar"]!, minutesLeft: 40)
 check(late.verdict == .late, "offer that misses the deadline is LATE")
 
+// Route plan: Woodlands → AMK and Marsiling → Sultan Gate, finishing at Guillemard Road
+let marsiling = LatLng(lat: 1.4416, lng: 103.7750), sultan = LatLng(lat: 1.3025, lng: 103.8595), guillemard = LatLng(lat: 1.3098, lng: 103.881)
+let plan = Planner.best([PlanOrder(pickup: "Marsiling Estate", drop: "Sultan Gate", p: marsiling, d: sultan),
+                         PlanOrder(pickup: "Woodlands", drop: "Ang Mo Kio", p: A["Woodlands"]!, d: A["Ang Mo Kio"]!)],
+                        goal: (name: "399849", loc: guillemard))
+print("plan:", plan?.steps ?? [], plan.map { String(format: "%.1f km", $0.km) } ?? "")
+check(plan?.steps.firstIndex(of: "Drop Ang Mo Kio") ?? 9 < plan?.steps.firstIndex(of: "Drop Sultan Gate") ?? 0, "AMK before Sultan Gate")
+check(plan?.steps.last == "🎯 399849", "ends at goal")
+
 if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
 print("All checks passed")

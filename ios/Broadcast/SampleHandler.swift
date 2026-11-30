@@ -23,6 +23,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     private let geocoder = CLGeocoder()
     private var lastStatus = ""
     private var lastStatusAt = Date.distantPast
+    private var lastPlan = ""
 
     private struct SavedOrder: Codable { let pickup: String; let drop: String; let fare: Double; let priority: Double; let saved: Date }
 
@@ -168,6 +169,37 @@ class SampleHandler: RPBroadcastSampleHandler {
                  body: "New offers are now scored as stacks on top of these.")
         }
         orders.forEach { _ = resolve($0.pickup); _ = resolve($0.drop) }
+        postPlan(orders)
+    }
+
+    /// "🧭 Best order" banner for the jobs on board (and your goal), shown when they change.
+    private func postPlan(_ orders: [SavedOrder]) {
+        guard !orders.isEmpty else { return }
+        var located: [PlanOrder] = []
+        for o in orders {
+            guard let p = resolve(o.pickup), let d = resolve(o.drop) else { return }   // still locating; next frame
+            located.append(PlanOrder(pickup: o.pickup, drop: o.drop, p: p, d: d))
+        }
+        let gl = goal()
+        let goalPair: (name: String, loc: LatLng)? = (gl?.loc).map { (name: gl!.name, loc: $0) }
+        if orders.count < 2 && goalPair == nil { return }   // one job, nowhere else to go: nothing to plan
+        guard let plan = Planner.best(located, goal: goalPair) else { return }
+
+        let key = plan.steps.joined(separator: "|")
+        guard key != lastPlan else { return }
+        lastPlan = key
+
+        let mins = Scorer.minutes(plan.km, stops: plan.stops)
+        let doneAt = clock(Date().addingTimeInterval(mins * 60))
+        let take = orders.reduce(0) { $0 + $1.fare * Scorer.keep + $1.priority * Scorer.keepPriority }
+        let numbered = plan.steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        var body = numbered + "\n~\(Int(plan.km)) km · ~\(Int(mins)) min · done ~\(doneAt) · \(money(take)) take-home"
+        if orders.count > 1 { body += "\n(Assumes you're at or have collected \(plan.assumedCollected))" }
+        if let g = gl {
+            let spare = g.minutesLeft - mins
+            body += spare >= 0 ? " · \(Int(spare)) min spare" : " · ⚠️ \(Int(-spare)) min late"
+        }
+        post(id: "plan", title: "🧭 Best order for your \(orders.count) job\(orders.count == 1 ? "" : "s")", body: body, sound: true)
     }
 
     /// Jobs on board, forgotten after 3 hours in case the Ongoing tab isn't revisited.
