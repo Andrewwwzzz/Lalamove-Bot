@@ -69,11 +69,17 @@ enum Scorer {
     ///   to get there count as free, so offers heading your way score higher; ones that make you late are .late.
     static func score(pickup p: LatLng, drop d: LatLng, pickupKm dead: Double, fare: Double, priority: Double,
                       onBoardDrops drops: [LatLng], target: Double,
-                      goal: LatLng? = nil, minutesLeft: Double? = nil) -> Score {
+                      goal: LatLng? = nil, minutesLeft: Double? = nil, from here: LatLng? = nil) -> Score {
         let job = Geo.km(p, d)
         let extraKm: Double
         let finishKm: Double
-        if drops.isEmpty && goal == nil {
+        if let here = here, !(drops.isEmpty && goal == nil) {
+            // Live GPS: your route from where you are, with vs without this order.
+            let base = routeKm(from: here, through: drops, end: goal)
+            let with = dead + routeKm(from: p, through: drops + [d], end: goal)
+            extraKm = max(with - base, 0.3)
+            finishKm = with
+        } else if drops.isEmpty && goal == nil {
             extraKm = dead + job
             finishKm = extraKm
         } else {

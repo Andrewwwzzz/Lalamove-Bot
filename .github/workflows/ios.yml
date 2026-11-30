@@ -33,6 +33,12 @@ jobs:
           xcodebuild -project OfferReader.xcodeproj -target OfferReader -configuration Release -sdk iphoneos \
             BUILD_NUMBER=${{ github.run_number }} SYMROOT="$PWD/build" build | tail -40
 
+      - name: Add App Group entitlement (ad-hoc signature; Sideloadly re-signs with your Apple ID)
+        run: |
+          codesign -f -s - --entitlements Broadcast/Broadcast.entitlements build/Release-iphoneos/OfferReader.app/PlugIns/OfferBroadcast.appex
+          codesign -f -s - --entitlements App/App.entitlements build/Release-iphoneos/OfferReader.app
+          codesign -d --entitlements - build/Release-iphoneos/OfferReader.app 2>&1 | tail -5
+
       - name: Package IPA
         run: |
           mkdir -p Payload

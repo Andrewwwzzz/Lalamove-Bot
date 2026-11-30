@@ -163,6 +163,22 @@ enum OfferParser {
         return nil
     }
 
+    private static let atRx = rx(#"\bAT[:;]?\s*(1\.\d{3,6})\s*[,;]\s*(10[34]\.\d{3,6})"#)
+
+    /// The Offer Reader app shows "AT: 1.37120, 103.84550" (your GPS) when it can't share it directly.
+    static func location(_ lines: [OcrLine]) -> LatLng? {
+        for l in lines {
+            let t = l.text
+            let ns = NSRange(t.startIndex..., in: t)
+            guard let m = atRx.firstMatch(in: t, range: ns),
+                  let r1 = Range(m.range(at: 1), in: t), let r2 = Range(m.range(at: 2), in: t),
+                  let lat = Double(t[r1]), let lng = Double(t[r2]) else { continue }
+            let p = LatLng(lat: lat, lng: lng)
+            if Geo.inSingapore(p) { return p }
+        }
+        return nil
+    }
+
     /// Lalamove's Record screen has the Ongoing / Completed / Canceled tabs at the top.
     static func isRecordScreen(_ lines: [OcrLine]) -> Bool {
         let t = Set(lines.map { $0.text.trimmingCharacters(in: .whitespaces).lowercased() })

@@ -25,7 +25,57 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var lastStatusAt = Date.distantPast
     private var lastPlan = ""
 
-    private struct SavedOrder: Codable { let pickup: String; let drop: String; let fare: Double; let priority: Double; let saved: Date }
+    private struct SavedOrder: Codable {
+        let pickup: String; let drop: String; let fare: Double; let priority: Double; let saved: Date
+        var picked: Bool? = nil            // set by GPS when you reach the pickup
+    }
+    private var nearDrop = Set<String>()
+    private var lastProgress = Date.distantPast
+
+    // MARK: - Where you are
+
+    /// Live GPS from the app (shared storage), else the "AT:" line it shows on screen (valid 10 min).
+    private func here() -> (loc: LatLng, live: Bool)? {
+        if let p = SharedStore.location() { return (p, true) }
+        let at = defaults.double(forKey: "atAt")
+        guard at > 0, Date().timeIntervalSince1970 - at < 600 else { return nil }
+        return (LatLng(lat: defaults.double(forKey: "atLat"), lng: defaults.double(forKey: "atLng")), false)
+    }
+
+    private func readLocation(_ lines: [OcrLine]) {
+        guard let p = OfferParser.location(lines) else { return }
+        defaults.set(p.lat, forKey: "atLat"); defaults.set(p.lng, forKey: "atLng")
+        defaults.set(Date().timeIntervalSince1970, forKey: "atAt")
+    }
+
+    /// Tick off pickups and drops from GPS (place points are area-level, so thresholds are generous).
+    private func progress() {
+        guard Date().timeIntervalSince(lastProgress) >= 5, let h = here() else { return }
+        lastProgress = Date()
+        var list = onBoard()
+        guard !list.isEmpty else { return }
+        var changed = false
+        var keep: [SavedOrder] = []
+        for var o in list {
+            let key = "\(o.pickup)|\(o.drop)"
+            if o.picked != true, let p = resolve(o.pickup), Geo.km(h.loc, p) / Geo.road < 0.7 {
+                o.picked = true; changed = true
+                post(id: "pick-" + key, title: "📦 Picked up at \(o.pickup)?", body: "Marked as collected. Next stops updated.")
+            }
+            if o.picked == true, let d = resolve(o.drop) {
+                let dd = Geo.km(h.loc, d) / Geo.road
+                if dd < 0.7 { nearDrop.insert(key) }
+                else if nearDrop.contains(key) && dd > 2.0 { nearDrop.remove(key); changed = true; continue }   // delivered
+            }
+            keep.append(o)
+        }
+        list = keep
+        if changed {
+            if let data = try? JSONEncoder().encode(list) { defaults.set(data, forKey: "orders") }
+            lastPlan = ""
+            postPlan(list)
+        }
+    }
 
     // MARK: - Broadcast lifecycle
 
@@ -105,6 +155,8 @@ class SampleHandler: RPBroadcastSampleHandler {
 
     private func handle(_ lines: [OcrLine]) {
         readGoal(lines)
+        readLocation(lines)
+        progress()
         let parsed = OfferParser.parse(lines)
         if OfferParser.isRecordScreen(lines) {
             // Record screen: Ongoing cards are YOUR jobs. Never score them as offers.
@@ -121,8 +173,9 @@ class SampleHandler: RPBroadcastSampleHandler {
             guard let p = resolve(o.pickup), let d = resolve(o.drop) else {   // looked up in background; next frame
                 summary.append("📍 locating \(o.pickup) → \(o.drop)"); continue
             }
-            let s = Scorer.score(pickup: p, drop: d, pickupKm: o.pickupKm ?? 3.0, fare: o.fare, priority: o.priority,
-                                 onBoardDrops: drops, target: target, goal: gl?.loc, minutesLeft: gl?.loc == nil ? nil : gl?.minutesLeft)
+            let s = Scorer.score(pickup: p, drop: d, pickupKm: o.pickupKm ?? (here().map { Geo.km($0.loc, p) } ?? 3.0),
+                                 fare: o.fare, priority: o.priority, onBoardDrops: drops, target: target,
+                                 goal: gl?.loc, minutesLeft: gl?.loc == nil ? nil : gl?.minutesLeft, from: here()?.loc)
             // Your rules: single stop only, pickup within 2.5 km.
             let tooFar = (o.pickupKm ?? 99) > maxPickupKm
             let multi = o.extraStops > 0
@@ -146,7 +199,8 @@ class SampleHandler: RPBroadcastSampleHandler {
                 (s.spareMin.map { " · \(Int($0)) min spare for \(gl?.name ?? "goal")" } ?? "")
             post(id: o.key, title: title, body: body, sound: true)
         }
-        status("👀 Read \(lines.count) lines · \(parsed.count) offer\(parsed.count == 1 ? "" : "s")",
+        let gps = here().map { $0.live ? "📍 live GPS" : "📍 GPS from app screen" } ?? "📍 no GPS"
+        status("👀 Read \(lines.count) lines · \(parsed.count) offer\(parsed.count == 1 ? "" : "s") · \(gps)",
                summary.isEmpty ? "No offers recognised on this screen." : summary.joined(separator: "\n"))
     }
 
@@ -160,8 +214,13 @@ class SampleHandler: RPBroadcastSampleHandler {
 
     /// Make "on board" match the Ongoing tab.
     private func sync(_ parsed: [ParsedOffer]) {
-        let orders = parsed.map { SavedOrder(pickup: $0.pickup, drop: $0.drop, fare: $0.fare, priority: $0.priority, saved: Date()) }
-        let old = onBoard().map { "\($0.pickup)|\($0.drop)" }.sorted()
+        let prev = onBoard()
+        let orders = parsed.map { o -> SavedOrder in
+            var so = SavedOrder(pickup: o.pickup, drop: o.drop, fare: o.fare, priority: o.priority, saved: Date())
+            so.picked = prev.first { $0.pickup == o.pickup && $0.drop == o.drop }?.picked
+            return so
+        }
+        let old = prev.map { "\($0.pickup)|\($0.drop)" }.sorted()
         let new = orders.map { "\($0.pickup)|\($0.drop)" }.sorted()
         if let data = try? JSONEncoder().encode(orders) { defaults.set(data, forKey: "orders") }
         if old != new {
@@ -183,7 +242,14 @@ class SampleHandler: RPBroadcastSampleHandler {
         let gl = goal()
         let goalPair: (name: String, loc: LatLng)? = (gl?.loc).map { (name: gl!.name, loc: $0) }
         if orders.count < 2 && goalPair == nil { return }   // one job, nowhere else to go: nothing to plan
-        guard let plan = Planner.best(located, goal: goalPair) else { return }
+        let h = here()
+        let planned: RoutePlan?
+        if let h = h {
+            planned = Planner.plan(from: h.loc, orders: located, picked: orders.map { $0.picked == true }, goal: goalPair)
+        } else {
+            planned = Planner.best(located, goal: goalPair)
+        }
+        guard let plan = planned else { return }
 
         let key = plan.steps.joined(separator: "|")
         guard key != lastPlan else { return }
@@ -194,7 +260,8 @@ class SampleHandler: RPBroadcastSampleHandler {
         let take = orders.reduce(0) { $0 + $1.fare * Scorer.keep + $1.priority * Scorer.keepPriority }
         let numbered = plan.steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         var body = numbered + "\n~\(Int(plan.km)) km · ~\(Int(mins)) min · done ~\(doneAt) · \(money(take)) take-home"
-        if orders.count > 1 { body += "\n(Assumes you're at or have collected \(plan.assumedCollected))" }
+        if let a = plan.assumedCollected, orders.count > 1 { body += "\n(No GPS: assumes you're at or have collected \(a))" }
+        else if h != nil { body += "\n📍 from your current location" }
         if let g = gl {
             let spare = g.minutesLeft - mins
             body += spare >= 0 ? " · \(Int(spare)) min spare" : " · ⚠️ \(Int(-spare)) min late"

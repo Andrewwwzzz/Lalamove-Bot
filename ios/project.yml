@@ -25,6 +25,9 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [location]
+        NSLocationWhenInUseUsageDescription: "Offer Reader uses your location to plan your route and score Lalamove offers from where you are."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Allow Always so Offer Reader keeps tracking your route while you're in Lalamove, to tick off pickups and drops and plan the next stop."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zx.offerreader

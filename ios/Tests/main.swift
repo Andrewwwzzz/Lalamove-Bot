@@ -74,5 +74,15 @@ print("plan:", plan?.steps ?? [], plan.map { String(format: "%.1f km", $0.km) } 
 check(plan?.steps.firstIndex(of: "Drop Ang Mo Kio") ?? 9 < plan?.steps.firstIndex(of: "Drop Sultan Gate") ?? 0, "AMK before Sultan Gate")
 check(plan?.steps.last == "🎯 399849", "ends at goal")
 
+// Live GPS: plan from where you are, Woodlands already collected
+let here = LatLng(lat: 1.4360, lng: 103.7860)
+let live = Planner.plan(from: here, orders: [PlanOrder(pickup: "Marsiling Estate", drop: "Sultan Gate", p: marsiling, d: sultan),
+                                             PlanOrder(pickup: "Woodlands", drop: "Ang Mo Kio", p: A["Woodlands"]!, d: A["Ang Mo Kio"]!)],
+                        picked: [false, true], goal: (name: "399849", loc: guillemard))
+print("live plan:", live?.steps ?? [])
+check(live?.steps.first == "Pick up Marsiling Estate", "GPS plan starts with the uncollected pickup")
+check(!(live?.steps.contains("Pick up Woodlands") ?? true), "collected parcel isn't picked up again")
+check(OfferParser.location([l("AT: 1.43600, 103.78600", 300)]) == here, "reads AT line")
+
 if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
 print("All checks passed")

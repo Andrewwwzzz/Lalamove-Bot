@@ -1,6 +1,55 @@
 import SwiftUI
 import ReplayKit
 import UserNotifications
+import CoreLocation
+
+/// Live GPS for the screen reader. Runs in the background while switched on (blue pill at the top).
+final class LiveGPS: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    @Published var last: LatLng? = nil
+    @Published var status: CLAuthorizationStatus = .notDetermined
+    @Published var on = UserDefaults.standard.bool(forKey: "gpsOn")
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 50
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.activityType = .automotiveNavigation
+        status = manager.authorizationStatus
+        if on { start() }
+    }
+
+    func toggle() { on ? stop() : start() }
+
+    func start() {
+        on = true; UserDefaults.standard.set(true, forKey: "gpsOn")
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+        else if manager.authorizationStatus == .authorizedWhenInUse { manager.requestAlwaysAuthorization() }
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        manager.startUpdatingLocation()
+    }
+
+    func stop() {
+        on = false; UserDefaults.standard.set(false, forKey: "gpsOn")
+        manager.stopUpdatingLocation()
+    }
+
+    func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
+        status = m.authorizationStatus
+        if on && status == .authorizedWhenInUse { m.requestAlwaysAuthorization() }
+        if on && (status == .authorizedWhenInUse || status == .authorizedAlways) { m.startUpdatingLocation() }
+    }
+
+    func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
+        guard let l = locs.last else { return }
+        let p = LatLng(lat: l.coordinate.latitude, lng: l.coordinate.longitude)
+        last = p
+        SharedStore.saveLocation(p)
+    }
+}
 
 @main
 struct OfferReaderApp: App {
@@ -21,6 +70,7 @@ struct BroadcastButton: UIViewRepresentable {
 }
 
 struct ContentView: View {
+    @StateObject private var gps = LiveGPS()
     @State private var notificationsOK = true
     @AppStorage("goalName") private var goalName = ""
     @AppStorage("goalBy") private var goalBy: Double = 0
@@ -56,6 +106,39 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 2))
+
+                // Live GPS
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(isOn: Binding(get: { gps.on }, set: { _ in gps.toggle() })) {
+                        Text("Live GPS").font(.headline)
+                    }.tint(.orange)
+                    if gps.on {
+                        if gps.status == .denied || gps.status == .restricted {
+                            Text("⚠️ Location is off for Offer Reader. Settings → Offer Reader → Location → Always.").foregroundStyle(.red).font(.footnote)
+                        } else if gps.status != .authorizedAlways {
+                            Text("Allow **Always** so it keeps working while you're in Lalamove: Settings → Offer Reader → Location → Always.").font(.footnote)
+                        }
+                        if SharedStore.available {
+                            Text("✅ Sharing your position with the reader live.").font(.footnote).foregroundStyle(.secondary)
+                        } else if let p = gps.last {
+                            // Fallback: the reader picks this line up off the screen whenever you open this app.
+                            Text(String(format: "AT: %.5f, %.5f", p.lat, p.lng))
+                                .font(.system(size: 20, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Color.black)
+                                .lineLimit(1).minimumScaleFactor(0.5)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.blue, lineWidth: 2))
+                            Text("Live sharing isn't available with this install, so open this screen for 2–3 seconds now and then (e.g. after each pickup) to update your position.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Text("Waiting for GPS…").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Turn on for route plans from where you are, automatic pickup/drop tracking, and more accurate scoring.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Be somewhere by a time (optional)").font(.headline)
