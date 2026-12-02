@@ -161,7 +161,10 @@ class SampleHandler: RPBroadcastSampleHandler {
         if OfferParser.isRecordScreen(lines) {
             // Record screen: Ongoing cards are YOUR jobs. Never score them as offers.
             if OfferParser.hasInProgress(lines) { sync(parsed) }
-            status("👀 Record screen · read \(lines.count) lines", "\(onBoard().count) order(s) on board")
+            let board = onBoard()
+            let planInfo = buildPlan(board)
+            status("👀 \(board.count) order\(board.count == 1 ? "" : "s") on board" + (planInfo.title.isEmpty ? "" : " · 🧭 plan"),
+                   planInfo.body)
             return
         }
 
@@ -231,17 +234,29 @@ class SampleHandler: RPBroadcastSampleHandler {
         postPlan(orders)
     }
 
-    /// "🧭 Best order" banner for the jobs on board (and your goal), shown when they change.
+    /// "🧭 Best order" banner for the jobs on board (and your goal), shown when it changes.
     private func postPlan(_ orders: [SavedOrder]) {
-        guard !orders.isEmpty else { return }
+        let info = buildPlan(orders)
+        guard !info.title.isEmpty, info.key != lastPlan else { return }
+        lastPlan = info.key
+        post(id: "plan", title: info.title, body: info.body, sound: true)
+    }
+
+    /// The plan as text. When there's nothing to plan, title is empty and body says why.
+    private func buildPlan(_ orders: [SavedOrder]) -> (title: String, body: String, key: String) {
+        guard !orders.isEmpty else { return ("", "No jobs on board. Open Record → Ongoing after accepting.", "") }
         var located: [PlanOrder] = []
         for o in orders {
-            guard let p = resolve(o.pickup), let d = resolve(o.drop) else { return }   // still locating; next frame
+            guard let p = resolve(o.pickup) else { return ("", "📍 Locating \(o.pickup)… (needs mobile data)", "") }
+            guard let d = resolve(o.drop) else { return ("", "📍 Locating \(o.drop)… (needs mobile data)", "") }
             located.append(PlanOrder(pickup: o.pickup, drop: o.drop, p: p, d: d))
         }
         let gl = goal()
         let goalPair: (name: String, loc: LatLng)? = (gl?.loc).map { (name: gl!.name, loc: $0) }
-        if orders.count < 2 && goalPair == nil { return }   // one job, nowhere else to go: nothing to plan
+        if orders.count < 2 && goalPair == nil {
+            let o = orders[0]
+            return ("", "1 job: \(o.picked == true ? "" : "pick up \(o.pickup) → ")drop \(o.drop).", "")
+        }
         let h = here()
         let planned: RoutePlan?
         if let h = h {
@@ -249,11 +264,8 @@ class SampleHandler: RPBroadcastSampleHandler {
         } else {
             planned = Planner.best(located, goal: goalPair)
         }
-        guard let plan = planned else { return }
-
+        guard let plan = planned else { return ("", "Couldn't plan \(orders.count) jobs.", "") }
         let key = plan.steps.joined(separator: "|")
-        guard key != lastPlan else { return }
-        lastPlan = key
 
         let mins = Scorer.minutes(plan.km, stops: plan.stops)
         let doneAt = clock(Date().addingTimeInterval(mins * 60))
@@ -266,7 +278,7 @@ class SampleHandler: RPBroadcastSampleHandler {
             let spare = g.minutesLeft - mins
             body += spare >= 0 ? " · \(Int(spare)) min spare" : " · ⚠️ \(Int(-spare)) min late"
         }
-        post(id: "plan", title: "🧭 Best order for your \(orders.count) job\(orders.count == 1 ? "" : "s")", body: body, sound: true)
+        return ("🧭 Best order for your \(orders.count) job\(orders.count == 1 ? "" : "s")", body, key)
     }
 
     /// Jobs on board, forgotten after 3 hours in case the Ongoing tab isn't revisited.
