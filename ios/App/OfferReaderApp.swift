@@ -122,16 +122,16 @@ final class Board: ObservableObject {
             let jobs = arr.map { BoardJob(id: $0["id"] as? String ?? "?", pickup: $0["pickup"] as? String ?? "",
                                           drop: $0["drop"] as? String ?? "", fare: $0["fare"] as? Double ?? 0,
                                           picked: $0["picked"] as? Bool ?? false) }
-            func arr(_ k: String) -> [[String: Any]] {
+            func list(_ k: String) -> [[String: Any]] {
                 guard let s = info[k] as? String, let d = s.data(using: .utf8),
                       let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return [] }
                 return a
             }
             let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
             let today = (info["todayDay"] as? String) == f.string(from: Date())
-                ? arr("today").map { (route: $0["route"] as? String ?? "", amount: $0["amount"] as? Double ?? 0, when: $0["when"] as? String ?? "") }
+                ? list("today").map { (route: $0["route"] as? String ?? "", amount: $0["amount"] as? Double ?? 0, when: $0["when"] as? String ?? "") }
                 : []
-            let viewed = arr("viewed").map {
+            let viewed = list("viewed").map {
                 ViewedOffer(id: $0["key"] as? String ?? UUID().uuidString, label: $0["label"] as? String ?? "",
                             start: $0["start"] as? Double ?? 0, minutes: $0["minutes"] as? Double ?? 0, route: $0["route"] as? String ?? "",
                             first: $0["first"] as? String ?? "", fare: $0["fare"] as? Double ?? 0, net: $0["net"] as? Double ?? 0,
