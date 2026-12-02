@@ -115,5 +115,26 @@ print(String(format: "5-stop S$38: net %.2f, %.0f min, %.1f/hr", ds.net, ds.minu
 let tk = OfferParser.ticks([l("TICKS: A:P B:D C:-", 400)])
 check(tk?["A"] == "P" && tk?["B"] == "D" && tk?["C"] == "-", "reads TICKS line")
 
+// Completed tab (from real screenshot) → today's earnings
+let comp = [l("Ongoing", 190), l("Completed", 190, 500), l("Canceled", 190, 900),
+            l("Completed", 330), l("Today, 5:41 PM", 330, 730), l("4.5 km", 453), l("# 3641557891565196223", 450, 715),
+            l("Sengkang", 514, 146), l("Punggol", 596, 146), l("S$7.78", 730, 950),
+            l("Completed", 880), l("Today, 5:32 PM", 880, 725), l("2.9 km", 1003), l("# 3641552497413432338", 1000, 710),
+            l("Sengkang", 1064, 146), l("Fernvale", 1145, 146), l("Hi, im delivering 2 boxes of ice cream.", 1272, 180), l("S$9.77", 1388, 945),
+            l("Completed", 1540), l("Yesterday, 4:22 PM", 1540, 725), l("16.5 km", 1660), l("# 3634995849932804710", 1660, 700),
+            l("Woodlands", 1720, 146), l("Ang Mo Kio", 1800, 146), l("S$15.96", 1930, 915)]
+check(DayParsers.isCompletedTab(comp), "detects Completed tab")
+let cj = DayParsers.completed(comp)
+print("completed:", cj.map { "\($0.route) \($0.amount) today=\($0.today)" })
+check(cj.count == 3 && cj.filter { $0.today }.reduce(0) { $0 + $1.amount } == 7.78 + 9.77, "today's earnings 17.55")
+check(cj.first?.route == "Sengkang → Punggol", "completed route")
+// Scheduled time and booked ranges
+let ref = Calendar.current.date(bySettingHour: 2, minute: 0, second: 0, of: Date())!
+let sd = DayParsers.scheduledDate("Today, 9:30 AM", now: ref)
+check(sd.map { Calendar.current.component(.hour, from: $0) == 9 && Calendar.current.component(.minute, from: $0) == 30 } == true, "scheduled 9:30 AM")
+check(DayParsers.scheduledDate("Tomorrow, 7:15 PM", now: ref).map { Calendar.current.component(.hour, from: $0) } == 19, "tomorrow 7:15 PM")
+let bk = DayParsers.booked([l("BOOKED: 0930-1139 1400-1530", 500)])
+check(bk?.count == 2 && bk?[0].0 == 570 && bk?[1].1 == 930, "reads BOOKED line")
+
 if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
 print("All checks passed")

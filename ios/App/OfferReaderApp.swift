@@ -9,6 +9,8 @@ final class LiveGPS: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var last: LatLng? = nil
     @Published var status: CLAuthorizationStatus = .notDetermined
     @Published var on = UserDefaults.standard.bool(forKey: "gpsOn")
+    @Published var kmToday: Double = 0
+    private var lastFix: CLLocation?
 
     override init() {
         super.init()
@@ -18,6 +20,7 @@ final class LiveGPS: NSObject, ObservableObject, CLLocationManagerDelegate {
         manager.pausesLocationUpdatesAutomatically = false
         manager.activityType = .automotiveNavigation
         status = manager.authorizationStatus
+        kmToday = Self.todayKm()
         if on { start() }
     }
 
@@ -48,6 +51,26 @@ final class LiveGPS: NSObject, ObservableObject, CLLocationManagerDelegate {
         let p = LatLng(lat: l.coordinate.latitude, lng: l.coordinate.longitude)
         last = p
         SharedStore.saveLocation(p)
+        // Distance driven today (ignore poor fixes and GPS jumps).
+        if l.horizontalAccuracy > 0 && l.horizontalAccuracy <= 100 {
+            if let prev = lastFix {
+                let m = l.distance(from: prev)
+                if m >= 20 && m <= 5000 { Self.addKm(m / 1000) }
+            }
+            lastFix = l
+        }
+        kmToday = Self.todayKm()
+    }
+
+    private static func dayKey() -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date()) }
+    static func todayKm() -> Double {
+        let d = UserDefaults.standard
+        return d.string(forKey: "kmDay") == dayKey() ? d.double(forKey: "km") : 0
+    }
+    private static func addKm(_ k: Double) {
+        let d = UserDefaults.standard
+        let base = todayKm()
+        d.set(dayKey(), forKey: "kmDay"); d.set(base + k, forKey: "km")
     }
 }
 
@@ -77,6 +100,8 @@ final class Board: ObservableObject {
     @Published var planTitle = ""
     @Published var plan = ""
     @Published var updatedAt: Date? = nil
+    @Published var todayJobs: [(route: String, amount: Double, when: String)] = []
+    @Published var viewed: [ViewedOffer] = []
     private var timer: Timer?
 
     func start() {
@@ -97,7 +122,24 @@ final class Board: ObservableObject {
             let jobs = arr.map { BoardJob(id: $0["id"] as? String ?? "?", pickup: $0["pickup"] as? String ?? "",
                                           drop: $0["drop"] as? String ?? "", fare: $0["fare"] as? Double ?? 0,
                                           picked: $0["picked"] as? Bool ?? false) }
+            func arr(_ k: String) -> [[String: Any]] {
+                guard let s = info[k] as? String, let d = s.data(using: .utf8),
+                      let a = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return [] }
+                return a
+            }
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+            let today = (info["todayDay"] as? String) == f.string(from: Date())
+                ? arr("today").map { (route: $0["route"] as? String ?? "", amount: $0["amount"] as? Double ?? 0, when: $0["when"] as? String ?? "") }
+                : []
+            let viewed = arr("viewed").map {
+                ViewedOffer(id: $0["key"] as? String ?? UUID().uuidString, label: $0["label"] as? String ?? "",
+                            start: $0["start"] as? Double ?? 0, minutes: $0["minutes"] as? Double ?? 0, route: $0["route"] as? String ?? "",
+                            first: $0["first"] as? String ?? "", fare: $0["fare"] as? Double ?? 0, net: $0["net"] as? Double ?? 0,
+                            stops: $0["stops"] as? Int ?? 2)
+            }
             DispatchQueue.main.async {
+                self.todayJobs = today
+                self.viewed = viewed
                 self.jobs = jobs
                 self.planTitle = info["planTitle"] as? String ?? ""
                 self.plan = info["plan"] as? String ?? ""
@@ -109,6 +151,7 @@ final class Board: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var board = Board()
+    @StateObject private var day = DayStore()
     @State private var ticks: [String: Character] = [:]     // your changes: "P" picked, "D" delivered, "-" not picked
 
     /// The line the reader picks up off the screen.
@@ -127,10 +170,12 @@ struct ContentView: View {
     @State private var timeInput = Date().addingTimeInterval(3600)
 
     private var goalActive: Bool { !goalName.isEmpty && goalBy > Date().timeIntervalSince1970 - 1800 }
+    /// Your manual goal wins; otherwise the next booking's pickup, then home by shift end.
     private var goalLine: String {
-        guard goalActive else { return "GOAL: NONE" }
         let f = DateFormatter(); f.dateFormat = "HH:mm"
-        return "GOAL: \(goalName) BY \(f.string(from: Date(timeIntervalSince1970: goalBy)))"
+        if goalActive { return "GOAL: \(goalName) BY \(f.string(from: Date(timeIntervalSince1970: goalBy)))" }
+        if let g = day.autoGoal { return "GOAL: \(g.name) BY \(f.string(from: g.by))" }
+        return "GOAL: NONE"
     }
 
     var version: String {
@@ -155,6 +200,13 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 2))
+
+                if !goalActive, day.autoGoal != nil {
+                    Text("Auto goal from your shift and bookings. Set a goal below to override.").font(.caption).foregroundStyle(.secondary)
+                }
+
+                TodayView(day: day, board: board, gps: gps)
+                UpcomingView(day: day, board: board)
 
                 // Jobs on board: tick what you've done
                 VStack(alignment: .leading, spacing: 10) {
@@ -228,7 +280,7 @@ struct ContentView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Be somewhere by a time (optional)").font(.headline)
+                    Text("Be somewhere by a time (optional, overrides the auto goal)").font(.headline)
                     TextField("Where, e.g. Paya Lebar", text: $placeInput)
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()

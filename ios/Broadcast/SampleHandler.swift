@@ -188,6 +188,7 @@ class SampleHandler: RPBroadcastSampleHandler {
         readGoal(lines)
         readLocation(lines)
         readTicks(lines)
+        readBooked(lines)
         progress()
         if DetailParser.isDetailScreen(lines) {
             if let d = DetailParser.parse(lines) { handleDetail(d) }
@@ -197,6 +198,7 @@ class SampleHandler: RPBroadcastSampleHandler {
         if OfferParser.isRecordScreen(lines) {
             // Record screen: Ongoing cards are YOUR jobs. Never score them as offers.
             if OfferParser.hasInProgress(lines) { sync(parsed) }
+            else if DayParsers.isCompletedTab(lines) { logCompleted(DayParsers.completed(lines)) }
             let board = onBoard()
             let planInfo = buildPlan(board)
             status("👀 \(board.count) order\(board.count == 1 ? "" : "s") on board" + (planInfo.title.isEmpty ? "" : " · 🧭 plan"),
@@ -244,6 +246,56 @@ class SampleHandler: RPBroadcastSampleHandler {
                summary.isEmpty ? "No offers recognised on this screen." : summary.joined(separator: "\n"))
     }
 
+    // MARK: - Today's earnings, bookings, scheduled offers
+
+    private struct LoggedJob: Codable { let job: CompletedJob; let day: String }
+    private struct Viewed: Codable { let key: String; let label: String; let start: Double; let minutes: Double
+                                     let route: String; let first: String; let fare: Double; let net: Double; let stops: Int }
+
+    private func dayKey(_ d: Date = Date()) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d)
+    }
+
+    private func earnLog() -> [LoggedJob] {
+        guard let data = defaults.data(forKey: "earnLog"), let l = try? JSONDecoder().decode([LoggedJob].self, from: data) else { return [] }
+        return l.filter { $0.day == dayKey() }      // today only; older days drop off
+    }
+
+    /// Record → Completed: remember today's jobs and their exact earnings.
+    private func logCompleted(_ jobs: [CompletedJob]) {
+        var log = earnLog()
+        var added = 0
+        for j in jobs where j.today && !log.contains(where: { $0.job.id == j.id }) {
+            log.append(LoggedJob(job: j, day: dayKey())); added += 1
+        }
+        guard added > 0 else { return }
+        if let data = try? JSONEncoder().encode(log) { defaults.set(data, forKey: "earnLog") }
+        let total = log.reduce(0) { $0 + $1.job.amount }
+        post(id: "earnings", title: "💰 Today: \(money(total)) from \(log.count) job\(log.count == 1 ? "" : "s")",
+             body: "Open Offer Reader for net after petrol and S$/hr.")
+    }
+
+    /// "BOOKED: 0930-1139 …" from the app → your accepted scheduled jobs today (minutes of day).
+    private func readBooked(_ lines: [OcrLine]) {
+        guard let b = DayParsers.booked(lines) else { return }
+        defaults.set(b.map { [$0.0, $0.1] }, forKey: "booked")
+        defaults.set(dayKey(), forKey: "bookedDay")
+    }
+    private func booked() -> [(Int, Int)] {
+        guard defaults.string(forKey: "bookedDay") == dayKey(), let a = defaults.array(forKey: "booked") as? [[Int]] else { return [] }
+        return a.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+    }
+
+    private func viewed() -> [Viewed] {
+        guard let data = defaults.data(forKey: "viewed"), let v = try? JSONDecoder().decode([Viewed].self, from: data) else { return [] }
+        return v.filter { $0.start > Date().timeIntervalSince1970 - 3600 }   // drop ones that already started
+    }
+    private func remember(_ v: Viewed) {
+        var list = viewed().filter { $0.key != v.key }
+        list.insert(v, at: 0)
+        if let data = try? JSONEncoder().encode(Array(list.prefix(6))) { defaults.set(data, forKey: "viewed") }
+    }
+
     // MARK: - Order-details screen (you tapped into an offer)
 
     private func handleDetail(_ d: OrderDetail) {
@@ -269,7 +321,25 @@ class SampleHandler: RPBroadcastSampleHandler {
         var body = "\(d.stops.count) stops · \(one(s.km)) km · Fare \(money(d.fare))" + (d.priority > 0 ? " + \(money(d.priority))" : "") +
             (d.cash ? " (cash)" : "") + "\n" + route
         if parking > 0 { body += "\nParking ~\(money(parking))" }
-        if let w = d.scheduled { body += "\n📅 \(w)" }
+        if let w = d.scheduled, let start = DayParsers.scheduledDate(w) {
+            let end = start.addingTimeInterval(s.minutes * 60)
+            let f = DateFormatter(); f.dateFormat = "h:mm a"
+            var line = "\n📅 \(f.string(from: start))–\(f.string(from: end))"
+            if Calendar.current.isDateInToday(start) {
+                let cal = Calendar.current
+                let a = cal.component(.hour, from: start) * 60 + cal.component(.minute, from: start)
+                let b = a + Int(s.minutes)
+                if let c = booked().first(where: { a < $0.1 && b > $0.0 }) {
+                    line += String(format: " · ⚠️ clashes with your %02d:%02d–%02d:%02d booking", c.0 / 60, c.0 % 60, c.1 / 60, c.1 % 60)
+                } else {
+                    line += " · ✓ fits your bookings"
+                }
+            }
+            body += line + " (tap \"I took this\" in the app if you accept)"
+            remember(Viewed(key: d.key, label: w, start: start.timeIntervalSince1970, minutes: s.minutes,
+                            route: "\(d.stops.first!.name) → \(d.stops.last!.name)", first: d.stops.first!.name,
+                            fare: d.fare + d.priority, net: s.net, stops: d.stops.count))
+        } else if let w = d.scheduled { body += "\n📅 \(w)" }
         if d.noStacking { body += "\n⚠️ Notes say no other tasks in between" }
         if tooFar { body += "\n🚫 first stop \(one(dead)) km away" }
 
@@ -407,7 +477,13 @@ class SampleHandler: RPBroadcastSampleHandler {
         let plan = buildPlan(list)
         guard let data = try? JSONSerialization.data(withJSONObject: jobs),
               let json = String(data: data, encoding: .utf8) else { return [:] }
-        return ["board": json, "planTitle": plan.title, "plan": plan.body, "at": Date().timeIntervalSince1970]
+        let log = earnLog()
+        let todayJobs = log.map { ["route": $0.job.route, "amount": $0.job.amount, "when": $0.job.when] as [String: Any] }
+        let viewedJobs = viewed().map { ["key": $0.key, "label": $0.label, "start": $0.start, "minutes": $0.minutes, "route": $0.route,
+                                         "first": $0.first, "fare": $0.fare, "net": $0.net, "stops": $0.stops] as [String: Any] }
+        func js(_ o: Any) -> String { (try? JSONSerialization.data(withJSONObject: o)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]" }
+        return ["board": json, "planTitle": plan.title, "plan": plan.body, "at": Date().timeIntervalSince1970,
+                "today": js(todayJobs), "todayDay": dayKey(), "viewed": js(viewedJobs)]
     }
 
     private func post(id: String, title: String, body: String, sound: Bool = false) {
