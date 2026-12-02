@@ -69,7 +69,56 @@ struct BroadcastButton: UIViewRepresentable {
     func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {}
 }
 
+/// Jobs on board, read back from the reader's own notifications (it attaches the list to each one).
+struct BoardJob: Identifiable { let id: String; let pickup: String; let drop: String; let fare: Double; let picked: Bool }
+
+final class Board: ObservableObject {
+    @Published var jobs: [BoardJob] = []
+    @Published var planTitle = ""
+    @Published var plan = ""
+    @Published var updatedAt: Date? = nil
+    private var timer: Timer?
+
+    func start() {
+        load()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.load() }
+    }
+    func stop() { timer?.invalidate(); timer = nil }
+
+    func load() {
+        UNUserNotificationCenter.current().getDeliveredNotifications { notes in
+            let latest = notes
+                .filter { $0.request.content.userInfo["board"] != nil }
+                .max { ($0.request.content.userInfo["at"] as? Double ?? 0) < ($1.request.content.userInfo["at"] as? Double ?? 0) }
+            guard let info = latest?.request.content.userInfo,
+                  let json = info["board"] as? String, let data = json.data(using: .utf8),
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+            let jobs = arr.map { BoardJob(id: $0["id"] as? String ?? "?", pickup: $0["pickup"] as? String ?? "",
+                                          drop: $0["drop"] as? String ?? "", fare: $0["fare"] as? Double ?? 0,
+                                          picked: $0["picked"] as? Bool ?? false) }
+            DispatchQueue.main.async {
+                self.jobs = jobs
+                self.planTitle = info["planTitle"] as? String ?? ""
+                self.plan = info["plan"] as? String ?? ""
+                self.updatedAt = (info["at"] as? Double).map { Date(timeIntervalSince1970: $0) }
+            }
+        }
+    }
+}
+
 struct ContentView: View {
+    @StateObject private var board = Board()
+    @State private var ticks: [String: Character] = [:]     // your changes: "P" picked, "D" delivered, "-" not picked
+
+    /// The line the reader picks up off the screen.
+    private var ticksLine: String {
+        let parts = board.jobs.map { job -> String in
+            let st = ticks[job.id] ?? (job.picked ? "P" : "-")
+            return "\(job.id):\(st)"
+        }
+        return parts.isEmpty ? "TICKS: NONE" : "TICKS: " + parts.joined(separator: " ")
+    }
     @StateObject private var gps = LiveGPS()
     @State private var notificationsOK = true
     @AppStorage("goalName") private var goalName = ""
@@ -106,6 +155,44 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 2))
+
+                // Jobs on board: tick what you've done
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Jobs on board").font(.headline)
+                    if board.jobs.isEmpty {
+                        Text("None yet. With the broadcast running, open Lalamove → Record → Ongoing for a few seconds and your jobs appear here.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(board.jobs) { job in
+                            let st = ticks[job.id] ?? (job.picked ? "P" : "-")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("\(job.id) · \(job.pickup) → \(job.drop)").font(.subheadline.bold())
+                                Picker("", selection: Binding(get: { String(st) }, set: { ticks[job.id] = $0.first })) {
+                                    Text("To pick up").tag("-")
+                                    Text("Picked up").tag("P")
+                                    Text("Delivered").tag("D")
+                                }.pickerStyle(.segmented)
+                            }
+                        }
+                        // The reader reads this line; keep this screen open 2–3 s after changing a tick.
+                        Text(ticksLine)
+                            .font(.system(size: 20, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.black)
+                            .lineLimit(1).minimumScaleFactor(0.5)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.green, lineWidth: 2))
+                        Text("Tick what you've done, keep this screen open 2–3 s, and the reader replans from where you are (☑️ notification confirms).")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !board.planTitle.isEmpty {
+                        Text(board.planTitle).font(.subheadline.bold()).padding(.top, 4)
+                        Text(board.plan).font(.footnote)
+                    } else if !board.plan.isEmpty {
+                        Text(board.plan).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
 
                 // Live GPS
                 VStack(alignment: .leading, spacing: 8) {
@@ -190,7 +277,9 @@ struct ContentView: View {
             }
             .padding(20)
         }
+        .onDisappear { board.stop() }
         .onAppear {
+            board.start()
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
                 DispatchQueue.main.async { notificationsOK = ok }
             }

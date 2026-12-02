@@ -111,5 +111,9 @@ check(d3.map { $0.stops.allSatisfy { StopClassifier.classify(name: $0.name, addr
 let ds = Scorer.scoreDetail(fare: 38, priority: 0, tripKm: 37.9, deadKm: 3, stopMinutes: [8, 5, 8, 5, 5], parking: 0.5, target: 14)
 print(String(format: "5-stop S$38: net %.2f, %.0f min, %.1f/hr", ds.net, ds.minutes, ds.perHour))
 
+// Ticks line from the app
+let tk = OfferParser.ticks([l("TICKS: A:P B:D C:-", 400)])
+check(tk?["A"] == "P" && tk?["B"] == "D" && tk?["C"] == "-", "reads TICKS line")
+
 if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
 print("All checks passed")

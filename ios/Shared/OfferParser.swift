@@ -179,6 +179,27 @@ enum OfferParser {
         return nil
     }
 
+    private static let ticksRx = rx(#"TICKS[:;]?\s*(.*)$"#)
+    private static let tickRx = rx(#"([A-H])\s?[:;]\s?([PD\-])"#)
+
+    /// The Offer Reader app shows "TICKS: A:P B:D C:-" — job A picked up, B delivered, C not yet picked up.
+    static func ticks(_ lines: [OcrLine]) -> [String: Character]? {
+        for l in lines {
+            let t = l.text.uppercased()
+            let ns = NSRange(t.startIndex..., in: t)
+            guard let m = ticksRx.firstMatch(in: t, range: ns), let r = Range(m.range(at: 1), in: t) else { continue }
+            let rest = String(t[r])
+            var out: [String: Character] = [:]
+            for mm in tickRx.matches(in: rest, range: NSRange(rest.startIndex..., in: rest)) {
+                if let a = Range(mm.range(at: 1), in: rest), let b = Range(mm.range(at: 2), in: rest) {
+                    out[String(rest[a])] = rest[b].first
+                }
+            }
+            return out
+        }
+        return nil
+    }
+
     /// Lalamove's Record screen has the Ongoing / Completed / Canceled tabs at the top.
     static func isRecordScreen(_ lines: [OcrLine]) -> Bool {
         let t = Set(lines.map { $0.text.trimmingCharacters(in: .whitespaces).lowercased() })

@@ -27,8 +27,10 @@ class SampleHandler: RPBroadcastSampleHandler {
 
     private struct SavedOrder: Codable {
         let pickup: String; let drop: String; let fare: Double; let priority: Double; let saved: Date
-        var picked: Bool? = nil            // set by GPS when you reach the pickup
+        var picked: Bool? = nil            // set by GPS when you reach the pickup, or by your tick in the app
+        var id: String? = nil              // letter shown in the app (A, B, C…), stable while the job is on board
     }
+    private var lastTicks = ""
     private var nearDrop = Set<String>()
     private var lastProgress = Date.distantPast
 
@@ -46,6 +48,35 @@ class SampleHandler: RPBroadcastSampleHandler {
         guard let p = OfferParser.location(lines) else { return }
         defaults.set(p.lat, forKey: "atLat"); defaults.set(p.lng, forKey: "atLng")
         defaults.set(Date().timeIntervalSince1970, forKey: "atAt")
+    }
+
+    /// Apply ticks from the Offer Reader app: P = picked up, D = delivered, - = not picked up yet.
+    private func readTicks(_ lines: [OcrLine]) {
+        guard let tk = OfferParser.ticks(lines) else { return }
+        let sig = tk.sorted { $0.key < $1.key }.map { "\($0.key)\($0.value)" }.joined()
+        guard sig != lastTicks else { return }
+        lastTicks = sig
+        var list = onBoard()
+        var changed: [String] = []
+        list = list.compactMap { o in
+            guard let id = o.id, let st = tk[id] else { return o }
+            var n = o
+            switch st {
+            case "D": changed.append("\(id) delivered"); return nil
+            case "P": if o.picked != true { n.picked = true; changed.append("\(id) picked up") }
+            default: if o.picked == true { n.picked = false; changed.append("\(id) not picked up") }
+            }
+            return n
+        }
+        guard !changed.isEmpty else { return }
+        if let data = try? JSONEncoder().encode(list) { defaults.set(data, forKey: "orders") }
+        lastPlan = ""
+        if list.isEmpty {
+            post(id: "plan", title: "✅ All delivered", body: "No jobs on board.", sound: false)
+        } else {
+            postPlan(list)
+        }
+        post(id: "ticks", title: "☑️ Updated: " + changed.joined(separator: ", "), body: "Plan recalculated from your ticks.")
     }
 
     /// Tick off pickups and drops from GPS (place points are area-level, so thresholds are generous).
@@ -156,6 +187,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     private func handle(_ lines: [OcrLine]) {
         readGoal(lines)
         readLocation(lines)
+        readTicks(lines)
         progress()
         if DetailParser.isDetailScreen(lines) {
             if let d = DetailParser.parse(lines) { handleDetail(d) }
@@ -259,10 +291,19 @@ class SampleHandler: RPBroadcastSampleHandler {
     /// Make "on board" match the Ongoing tab.
     private func sync(_ parsed: [ParsedOffer]) {
         let prev = onBoard()
-        let orders = parsed.map { o -> SavedOrder in
+        var orders = parsed.map { o -> SavedOrder in
             var so = SavedOrder(pickup: o.pickup, drop: o.drop, fare: o.fare, priority: o.priority, saved: Date())
-            so.picked = prev.first { $0.pickup == o.pickup && $0.drop == o.drop }?.picked
+            let old = prev.first { $0.pickup == o.pickup && $0.drop == o.drop }
+            so.picked = old?.picked
+            so.id = old?.id
             return so
+        }
+        // Give new jobs the next free letter.
+        var used = Set(orders.compactMap { $0.id })
+        let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+        orders = orders.map { o -> SavedOrder in
+            guard o.id == nil, let l = letters.first(where: { !used.contains($0) }) else { return o }
+            var n = o; n.id = l; used.insert(l); return n
         }
         let old = prev.map { "\($0.pickup)|\($0.drop)" }.sorted()
         let new = orders.map { "\($0.pickup)|\($0.drop)" }.sorted()
@@ -358,10 +399,22 @@ class SampleHandler: RPBroadcastSampleHandler {
 
     // MARK: - Output
 
+    /// Jobs on board + current plan, attached to every notification so the app can list them (no shared storage needed).
+    private func boardInfo() -> [String: Any] {
+        let list = onBoard()
+        let jobs: [[String: Any]] = list.map { ["id": $0.id ?? "?", "pickup": $0.pickup, "drop": $0.drop,
+                                                 "fare": $0.fare, "picked": $0.picked == true] }
+        let plan = buildPlan(list)
+        guard let data = try? JSONSerialization.data(withJSONObject: jobs),
+              let json = String(data: data, encoding: .utf8) else { return [:] }
+        return ["board": json, "planTitle": plan.title, "plan": plan.body, "at": Date().timeIntervalSince1970]
+    }
+
     private func post(id: String, title: String, body: String, sound: Bool = false) {
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
+        c.userInfo = boardInfo()
         if sound { c.sound = .default }
         c.threadIdentifier = "offers"
         if #available(iOS 15.0, *) { c.interruptionLevel = sound ? .active : .passive }
