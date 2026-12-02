@@ -84,5 +84,32 @@ check(live?.steps.first == "Pick up Marsiling Estate", "GPS plan starts with the
 check(!(live?.steps.contains("Pick up Woodlands") ?? true), "collected parcel isn't picked up again")
 check(OfferParser.location([l("AT: 1.43600, 103.78600", 300)]) == here, "reads AT line")
 
+// Order-details screens (from real screenshots)
+let d1 = DetailParser.parse([
+    l("Today, 9:30 AM", 300), l("Regular", 390), l("37.9 km", 520),
+    l("Yio Chu Kang", 580, 146), l("10 Ang Mo Kio St 65, #03-19, 569059", 640, 146), l("Singapore, Singapore", 688, 146),
+    l("Kallang", 783, 146), l("63 Kallang Bahru, , 330063 Singapore,", 845, 146),
+    l("Katong Estate", 940, 146), l("#14-01, 160 Haig Road , #14-01, , 438795 Singapore,", 1000, 146),
+    l("Sixth Avenue", 1097, 146), l("64 Namly Garden, , 267392 Singapore,", 1158, 146),
+    l("Bukit Merah", 1253, 146), l("20 Lengkok Bahru Playground Block, ,", 1315, 146), l("159053 Singapore,", 1361, 146),
+    l("Car", 1532), l("S$38.00", 1715), l("Received by credit", 1793, 146), l("Does this order look suspicious?", 2000), l("Slide to Take Order", 2360)])
+check(d1?.stops.count == 5, "detail: 5 stops (\(d1?.stops.count ?? 0))")
+check(d1?.tripKm == 37.9 && d1?.fare == 38, "detail: trip 37.9 km, fare 38")
+check(d1?.scheduled == "Today, 9:30 AM", "detail: scheduled time")
+let kinds = d1?.stops.map { StopClassifier.classify(name: $0.name, address: $0.address).rawValue } ?? []
+print("kinds:", kinds)
+check(kinds == ["industrial", "hdb", "building", "landed", "hdb"], "detail: stop kinds")
+
+let d3 = DetailParser.parse([
+    l("Today, 7:15 AM", 300), l("Priority", 390), l("10.1 km", 520),
+    l("Ayer Rajah", 580, 146), l("1 Fusionopolis Pl, Galaxis, Singapore 138522", 640, 146),
+    l("Marina Boulevard", 737, 146), l("9 Straits View, West Tower, Marina One Show", 798, 146), l("Gallery, Singapore", 845, 146),
+    l("Car", 1016), l("CATERSPOT Food - Warmer bag needed - Show Order ID to restaurant", 1127, 180), l("NO TAKING TASK IN BETWEEN", 1394, 180),
+    l("Slide to Take Order", 2360), l("S$24.90 + 2.00", 2530)])
+check(d3?.fare == 24.9 && d3?.priority == 2 && d3?.noStacking == true, "detail: priority + no-stacking note")
+check(d3.map { $0.stops.allSatisfy { StopClassifier.classify(name: $0.name, address: $0.address) == .office } } == true, "detail: offices")
+let ds = Scorer.scoreDetail(fare: 38, priority: 0, tripKm: 37.9, deadKm: 3, stopMinutes: [8, 5, 8, 5, 5], parking: 0.5, target: 14)
+print(String(format: "5-stop S$38: net %.2f, %.0f min, %.1f/hr", ds.net, ds.minutes, ds.perHour))
+
 if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
 print("All checks passed")

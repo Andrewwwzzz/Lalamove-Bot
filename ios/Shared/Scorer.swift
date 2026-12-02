@@ -53,6 +53,20 @@ enum Scorer {
         return best
     }
 
+    struct DetailScore { let net: Double; let perHour: Double; let minutes: Double; let km: Double; let parking: Double; let verdict: Verdict }
+
+    /// Order-details screen: Lalamove's trip km + your km to the first stop, each stop timed by its kind, parking included.
+    static func scoreDetail(fare: Double, priority: Double, tripKm: Double, deadKm: Double,
+                            stopMinutes: [Double], parking: Double, target: Double) -> DetailScore {
+        let km = deadKm + tripKm
+        let mins = km / speed * 60 + stopMinutes.reduce(0, +)
+        let take = fare * keep + priority * keepPriority
+        let net = take - fuel * km - parking
+        let perHour = net / max(mins, 1) * 60 - other
+        let v: Verdict = perHour >= target * 1.25 ? .take : (perHour >= target ? .ok : .skip)
+        return DetailScore(net: net, perHour: perHour, minutes: mins, km: km, parking: parking, verdict: v)
+    }
+
     /// Rule: shown fare >= b + a * (km to pickup + job km).
     static func coefficients(target: Double) -> (a: Double, b: Double) {
         let t = target + other
@@ -69,7 +83,7 @@ enum Scorer {
     ///   to get there count as free, so offers heading your way score higher; ones that make you late are .late.
     static func score(pickup p: LatLng, drop d: LatLng, pickupKm dead: Double, fare: Double, priority: Double,
                       onBoardDrops drops: [LatLng], target: Double,
-                      goal: LatLng? = nil, minutesLeft: Double? = nil, from here: LatLng? = nil) -> Score {
+                      goal: LatLng? = nil, minutesLeft: Double? = nil, from here: LatLng? = nil, extraStops: Int = 0) -> Score {
         let job = Geo.km(p, d)
         let extraKm: Double
         let finishKm: Double
@@ -90,7 +104,7 @@ enum Scorer {
             finishKm = dead + with
         }
         let spare = minutesLeft.map { $0 - minutes(finishKm, stops: 2 + drops.count) }
-        let extraMin = minutes(extraKm, stops: 2)
+        let extraMin = minutes(extraKm, stops: 2 + extraStops)
         let take = fare * keep + priority * keepPriority
         let perHour = (take - fuel * extraKm) / extraMin * 60 - other
         let need = ((target + other) / 60 * extraMin + fuel * extraKm - priority * keepPriority) / keep

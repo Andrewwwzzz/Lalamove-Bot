@@ -94,7 +94,7 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Offer Reader").font(.largeTitle.bold())
-                Text("Reads Lalamove offers on your screen and notifies you about single-stop jobs within 3 km that pay at least S$14/hr net. It never taps anything. You still accept in Lalamove.")
+                Text("Reads Lalamove offers on your screen and notifies you about jobs within 3 km that pay at least S$14/hr net (multi-stop too). Tap into an offer for an exact check: every stop is timed as HDB, mall, office or industrial. It never taps anything. You still accept in Lalamove.")
                     .foregroundStyle(.secondary)
 
                 // The reader picks this line up off the screen, so keep it plain and big.

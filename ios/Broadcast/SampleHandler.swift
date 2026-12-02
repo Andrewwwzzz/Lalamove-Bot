@@ -157,6 +157,10 @@ class SampleHandler: RPBroadcastSampleHandler {
         readGoal(lines)
         readLocation(lines)
         progress()
+        if DetailParser.isDetailScreen(lines) {
+            if let d = DetailParser.parse(lines) { handleDetail(d) }
+            return
+        }
         let parsed = OfferParser.parse(lines)
         if OfferParser.isRecordScreen(lines) {
             // Record screen: Ongoing cards are YOUR jobs. Never score them as offers.
@@ -178,16 +182,16 @@ class SampleHandler: RPBroadcastSampleHandler {
             }
             let s = Scorer.score(pickup: p, drop: d, pickupKm: o.pickupKm ?? (here().map { Geo.km($0.loc, p) } ?? 3.0),
                                  fare: o.fare, priority: o.priority, onBoardDrops: drops, target: target,
-                                 goal: gl?.loc, minutesLeft: gl?.loc == nil ? nil : gl?.minutesLeft, from: here()?.loc)
-            // Your rules: single stop only, pickup within 2.5 km.
+                                 goal: gl?.loc, minutesLeft: gl?.loc == nil ? nil : gl?.minutesLeft, from: here()?.loc,
+                                 extraStops: o.extraStops)
+            // Your rule: pickup within 3 km. Multi-stop is fine if it pays (extra stops are timed in).
             let tooFar = (o.pickupKm ?? 99) > maxPickupKm
-            let multi = o.extraStops > 0
-            let icon = multi ? "🚫 multi-stop" : (tooFar ? "🚫 \(one(o.pickupKm ?? 0)) km away" :
-                       (s.verdict == .take ? "✅" : (s.verdict == .ok ? "🟡" : (s.verdict == .late ? "⏰ late" : "⛔"))))
+            let icon = tooFar ? "🚫 \(one(o.pickupKm ?? 0)) km away" :
+                       (s.verdict == .take ? "✅" : (s.verdict == .ok ? "🟡" : (s.verdict == .late ? "⏰ late" : "⛔")))
             summary.append("\(icon) \(Int(s.perHour))/hr \(o.pickup) → \(o.drop) (\(money(o.fare)))")
             if notified.contains(o.key) { continue }
             notified.insert(o.key)
-            guard s.verdict == .take || s.verdict == .ok, !tooFar, !multi else { continue }
+            guard s.verdict == .take || s.verdict == .ok, !tooFar else { continue }
             let label = s.verdict == .take ? "✅ TAKE" : "🟡 OK"
             // When this order would be delivered: pickup, then the best order through your on-board drops.
             let deliverMin = drops.isEmpty
@@ -195,7 +199,8 @@ class SampleHandler: RPBroadcastSampleHandler {
                 : Scorer.minutes((o.pickupKm ?? 3.0) + Scorer.routeKm(from: p, through: drops + [d]), stops: 2 + drops.count)
             let doneAt = clock(Date().addingTimeInterval(deliverMin * 60))
             let title = "\(label) · +\(money(s.netGain)) net · done ~\(doneAt)"
-            let pool = (o.type != nil && o.type!.lowercased() != "regular") ? " · \(o.type!)" : ""
+            let pool = ((o.type != nil && o.type!.lowercased() != "regular") ? " · \(o.type!)" : "") +
+                (o.extraStops > 0 ? " · \(o.extraStops + 2) stops (tap in for exact)" : "")
             let fareText = "Fare \(money(o.fare))" + (o.priority > 0 ? " + \(money(o.priority)) priority" : "")
             let body = "\(o.pickup) → \(o.drop)\(pool)\n\(fareText) · pickup \(one(s.pickupKm)) km · ~\(Int(deliverMin)) min · \(Int(s.perHour))/hr" +
                 (drops.isEmpty ? "" : " · stacks with \(drops.count) on board") +
@@ -205,6 +210,42 @@ class SampleHandler: RPBroadcastSampleHandler {
         let gps = here().map { $0.live ? "📍 live GPS" : "📍 GPS from app screen" } ?? "📍 no GPS"
         status("👀 Read \(lines.count) lines · \(parsed.count) offer\(parsed.count == 1 ? "" : "s") · \(gps)",
                summary.isEmpty ? "No offers recognised on this screen." : summary.joined(separator: "\n"))
+    }
+
+    // MARK: - Order-details screen (you tapped into an offer)
+
+    private func handleDetail(_ d: OrderDetail) {
+        let kinds = d.stops.map { StopClassifier.classify(name: $0.name, address: $0.address) }
+        // Your distance to the first stop: GPS if known, else assume nearby.
+        var dead = 3.0
+        if let h = here(), let p = resolve(d.stops[0].name) { dead = Geo.km(h.loc, p) }
+        // Lalamove's own trip km; fall back to area-to-area estimate.
+        var trip = d.tripKm ?? 0
+        if d.tripKm == nil {
+            let pts = d.stops.compactMap { resolve($0.name) }
+            trip = zip(pts, pts.dropFirst()).reduce(0) { $0 + Geo.km($1.0, $1.1) }
+        }
+        let parking = kinds.reduce(0) { $0 + $1.parking }
+        let s = Scorer.scoreDetail(fare: d.fare, priority: d.priority, tripKm: trip, deadKm: dead,
+                                   stopMinutes: kinds.map { $0.minutes }, parking: parking, target: target)
+        let tooFar = dead > maxPickupKm && here() != nil
+
+        let icon = s.verdict == .take ? "✅ TAKE" : (s.verdict == .ok ? "🟡 OK" : "⛔ SKIP")
+        let dur = s.minutes >= 60 ? "\(Int(s.minutes) / 60)h\(String(format: "%02d", Int(s.minutes) % 60))" : "\(Int(s.minutes)) min"
+        let title = "\(icon) · +\(money(s.net)) net · ~\(dur) · \(Int(s.perHour))/hr"
+        let route = zip(d.stops, kinds).map { "\($1.icon) \($0.name) (\($1.label), \(Int($1.minutes))m)" }.joined(separator: " → ")
+        var body = "\(d.stops.count) stops · \(one(s.km)) km · Fare \(money(d.fare))" + (d.priority > 0 ? " + \(money(d.priority))" : "") +
+            (d.cash ? " (cash)" : "") + "\n" + route
+        if parking > 0 { body += "\nParking ~\(money(parking))" }
+        if let w = d.scheduled { body += "\n📅 \(w)" }
+        if d.noStacking { body += "\n⚠️ Notes say no other tasks in between" }
+        if tooFar { body += "\n🚫 first stop \(one(dead)) km away" }
+
+        status("🔎 Order details · \(Int(s.perHour))/hr", title + "\n" + body)
+        guard !notified.contains(d.key) else { return }
+        notified.insert(d.key)
+        // Always answer when you tap in, even for a skip, so you know it was read.
+        post(id: d.key, title: title, body: body, sound: s.verdict != .skip && !tooFar)
     }
 
     /// Silent entry in Notification Centre (no banner) showing what the reader sees. Updated at most every 10 s.
