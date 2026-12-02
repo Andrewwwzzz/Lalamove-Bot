@@ -96,19 +96,19 @@ struct TodayView: View {
             DatePicker("End", selection: $day.shiftEnd, displayedComponents: .hourAndMinute)
             HStack {
                 Text("Finish at")
-                TextField("e.g. Hougang", text: $day.home).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                TextField("e.g. Hougang", text: $day.home).textFieldStyle(.roundedBorder).disableAutocorrection(true)
             }
             HStack {
                 Text("Other costs today")
                 TextField("3.80", value: $day.otherCost, format: .number).keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
             }
             Divider()
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                GridRow { Text("Earnings (\(board.todayJobs.count) jobs)"); Text(money(earned)).bold() }
-                GridRow { Text(String(format: "Petrol (%.1f km driven)", gps.kmToday)); Text("−" + money(petrol)) }
-                GridRow { Text("Other costs"); Text("−" + money(day.otherCost)) }
-                GridRow { Text("Net").bold(); Text(money(net)).bold() }
-                GridRow { Text(String(format: "Per hour (%.1f h so far)", worked)); Text(String(format: "S$%.2f/hr", perHour)).bold() }
+            VStack(alignment: .leading, spacing: 4) {
+                row("Earnings (\(board.todayJobs.count) jobs)", money(earned), bold: true)
+                row(String(format: "Petrol (%.1f km driven)", gps.kmToday), "−" + money(petrol))
+                row("Other costs", "−" + money(day.otherCost))
+                row("Net", money(net), bold: true)
+                row(String(format: "Per hour (%.1f h so far)", worked), String(format: "S$%.2f/hr", perHour), bold: true)
             }.font(.subheadline)
             if worked > 0.5 && Date() < day.shiftEnd {
                 Text(String(format: "At this rate: about %@ net by %@ (%.1f h shift).", money(perHour * total), clock(day.shiftEnd), total))
@@ -123,6 +123,10 @@ struct TodayView: View {
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
+}
+
+private func row(_ label: String, _ value: String, bold: Bool = false) -> some View {
+    HStack { Text(label); Spacer(); Text(value).fontWeight(bold ? .bold : .regular) }
 }
 
 /// Accepted scheduled jobs on a timeline, plus scheduled offers you've looked at.
